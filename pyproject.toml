@@ -33,10 +33,9 @@ dependencies = [
 dev = ["pytest>=8.0"]
 
 [project.urls]
-# Replace <your-handle> with your GitHub username before publishing.
-Homepage = "https://github.com/<your-handle>/anthrobar"
-Repository = "https://github.com/<your-handle>/anthrobar"
-Issues = "https://github.com/<your-handle>/anthrobar/issues"
+Homepage = "https://github.com/quionie/anthrobar"
+Repository = "https://github.com/quionie/anthrobar"
+Issues = "https://github.com/quionie/anthrobar/issues"
 
 [project.scripts]
 anthrobar = "anthrobar.cli:app"

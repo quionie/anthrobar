@@ -42,6 +42,9 @@ ENV/
 htmlcov/
 .tox/
 
+# --- Local project notes (not for the public repo) ---
+CLAUDE.md
+
 # --- Editors / OS ---
 .vscode/
 .idea/
