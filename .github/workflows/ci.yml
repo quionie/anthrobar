@@ -1,0 +1,49 @@
+name: CI
+
+# Runs on every push and pull request. For a public repo this means a
+# stranger's PR is tested in a sandbox before you ever review it.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read  # least privilege — CI only needs to read the code
+
+jobs:
+  secret-scan:
+    # A basic guard against committing a real Anthropic key. Fixture keys in
+    # tests/ contain the "FAKEKEY" marker and are allowlisted below. This is a
+    # lightweight net, not a replacement for a dedicated scanner like gitleaks.
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for committed API keys
+        run: |
+          matches="$(git grep -nE 'sk-ant-(admin-)?[A-Za-z0-9_-]{20,}' -- . || true)"
+          leaked="$(printf '%s\n' "$matches" | grep -v 'FAKEKEY' | sed '/^$/d' || true)"
+          if [ -n "$leaked" ]; then
+            echo "::error::Possible Anthropic API key committed:"
+            printf '%s\n' "$leaked"
+            exit 1
+          fi
+          echo "No secrets detected."
+
+  test:
+    name: Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Run tests
+        run: pytest
