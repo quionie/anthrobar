@@ -52,32 +52,68 @@ def mask_key(key: str) -> str:
 # Prices are USD per 1,000,000 tokens. These are ESTIMATES for convenience and
 # may drift from Anthropic's official pricing — always treat the number in your
 # Anthropic Console as the source of truth. Update this table from:
-#   https://www.anthropic.com/pricing
+#   https://platform.claude.com/docs/en/about-claude/pricing
 #
-# Matching is done by substring against the model id returned by the API, so
-# order matters: more specific keys should come first.
-PRICING_LAST_UPDATED = "2026-07-17"
+# Matching is by PREFIX against the model id returned by the usage report, and
+# the table is ordered most-specific-first. Prefix (not substring) matching
+# matters: "claude-opus-4" is a substring of "claude-opus-4-8", and pricing them
+# alike would bill Opus 4.6/4.7/4.8 at retired Opus 4.0 rates — 3x too high.
+PRICING_LAST_UPDATED = "2026-08-14"
 
-# (input, output, cache_write_5m, cache_read) — USD per 1M tokens.
-PRICING: dict[str, dict[str, float]] = {
-    "claude-opus-4":   {"input": 15.00, "output": 75.00, "cache_write": 18.75, "cache_read": 1.50},
-    "claude-opus":     {"input": 15.00, "output": 75.00, "cache_write": 18.75, "cache_read": 1.50},
-    "claude-sonnet-4": {"input": 3.00,  "output": 15.00, "cache_write": 3.75,  "cache_read": 0.30},
-    "claude-sonnet":   {"input": 3.00,  "output": 15.00, "cache_write": 3.75,  "cache_read": 0.30},
-    "claude-haiku-4":  {"input": 1.00,  "output": 5.00,  "cache_write": 1.25,  "cache_read": 0.10},
-    "claude-haiku":    {"input": 0.80,  "output": 4.00,  "cache_write": 1.00,  "cache_read": 0.08},
-}
+# Rates per 1M tokens. Cache writes are 1.25x input for the 5-minute TTL and 2x
+# input for the 1-hour TTL; cache reads are 0.1x input.
+_RATE_FABLE = {"input": 10.00, "output": 50.00, "cache_write_5m": 12.50, "cache_write_1h": 20.00, "cache_read": 1.00}
+_RATE_OPUS  = {"input": 5.00,  "output": 25.00, "cache_write_5m": 6.25,  "cache_write_1h": 10.00, "cache_read": 0.50}
+_RATE_OPUS4 = {"input": 15.00, "output": 75.00, "cache_write_5m": 18.75, "cache_write_1h": 30.00, "cache_read": 1.50}
+_RATE_SON5  = {"input": 2.00,  "output": 10.00, "cache_write_5m": 2.50,  "cache_write_1h": 4.00,  "cache_read": 0.20}
+_RATE_SON4  = {"input": 3.00,  "output": 15.00, "cache_write_5m": 3.75,  "cache_write_1h": 6.00,  "cache_read": 0.30}
+_RATE_HAIKU = {"input": 1.00,  "output": 5.00,  "cache_write_5m": 1.25,  "cache_write_1h": 2.00,  "cache_read": 0.10}
+_RATE_HAIKU35 = {"input": 0.80, "output": 4.00, "cache_write_5m": 1.00,  "cache_write_1h": 1.60,  "cache_read": 0.08}
 
-# Used when a model id doesn't match anything above. Deliberately conservative
-# (Sonnet-tier) so estimates aren't wildly low for unknown models.
-_DEFAULT_RATE = {"input": 3.00, "output": 15.00, "cache_write": 3.75, "cache_read": 0.30}
+# Ordered most-specific-first. Each entry is (model-id prefix, rate).
+PRICING: tuple[tuple[str, dict[str, float]], ...] = (
+    # Frontier tier
+    ("claude-fable-5",   _RATE_FABLE),
+    ("claude-mythos",    _RATE_FABLE),   # mythos-5 and mythos-preview share Fable pricing
+    # Opus 4.5 through 5 all sit at $5/$25 — only Opus 4.0/4.1 are the old $15/$75.
+    ("claude-opus-5",    _RATE_OPUS),
+    ("claude-opus-4-8",  _RATE_OPUS),
+    ("claude-opus-4-7",  _RATE_OPUS),
+    ("claude-opus-4-6",  _RATE_OPUS),
+    ("claude-opus-4-5",  _RATE_OPUS),
+    ("claude-opus-4-1",  _RATE_OPUS4),  # retired on the Claude API; still on Bedrock/Vertex
+    ("claude-opus-4",    _RATE_OPUS4),
+    ("claude-3-opus",    _RATE_OPUS4),
+    # Sonnet 5 is $2/$10; Sonnet 4/4.5/4.6 are all $3/$15.
+    ("claude-sonnet-5",  _RATE_SON5),
+    ("claude-sonnet-4",  _RATE_SON4),
+    ("claude-haiku-4-5", _RATE_HAIKU),
+    ("claude-3-5-haiku", _RATE_HAIKU35),
+)
+
+# Used when a model id matches nothing above — a model released after this table
+# was last updated. Priced at the most expensive current tier ON PURPOSE: for a
+# cost tracker, quietly under-reporting is the worse failure, and the previous
+# Sonnet-tier default made Fable-5 usage read 5x too cheap. Callers should also
+# check is_known_model() and tell the user the estimate is soft.
+_DEFAULT_RATE = _RATE_FABLE
+
+
+def is_known_model(model: str) -> bool:
+    """True if this model id has an explicit entry in PRICING.
+
+    False means we're falling back to _DEFAULT_RATE and the estimate is a guess —
+    surface that to the user rather than presenting a confident number.
+    """
+    model_l = (model or "").strip().lower()
+    return any(model_l.startswith(prefix) for prefix, _ in PRICING)
 
 
 def rate_for_model(model: str) -> dict[str, float]:
-    """Look up the per-1M-token rate for a model id (substring match)."""
-    model_l = (model or "").lower()
-    for key, rate in PRICING.items():
-        if key in model_l:
+    """Look up the per-1M-token rate for a model id (most-specific prefix wins)."""
+    model_l = (model or "").strip().lower()
+    for prefix, rate in PRICING:
+        if model_l.startswith(prefix):
             return rate
     return _DEFAULT_RATE
 
@@ -88,14 +124,20 @@ def estimate_cost(
     input_tokens: int = 0,
     output_tokens: int = 0,
     cache_write_tokens: int = 0,
+    cache_write_1h_tokens: int = 0,
     cache_read_tokens: int = 0,
 ) -> float:
-    """Estimate USD cost for a bundle of tokens on a given model."""
+    """Estimate USD cost for a bundle of tokens on a given model.
+
+    `cache_write_tokens` is the 5-minute-TTL bucket (1.25x input);
+    `cache_write_1h_tokens` is the 1-hour bucket, which costs 2x input.
+    """
     r = rate_for_model(model)
     return (
         input_tokens / 1_000_000 * r["input"]
         + output_tokens / 1_000_000 * r["output"]
-        + cache_write_tokens / 1_000_000 * r["cache_write"]
+        + cache_write_tokens / 1_000_000 * r["cache_write_5m"]
+        + cache_write_1h_tokens / 1_000_000 * r["cache_write_1h"]
         + cache_read_tokens / 1_000_000 * r["cache_read"]
     )
 

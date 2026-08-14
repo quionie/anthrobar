@@ -45,6 +45,21 @@ def _warn(message: str) -> None:
     console.print(f"[bold yellow]![/] {message}")
 
 
+def _warn_unknown_models(summary: core.UsageSummary) -> None:
+    """Tell the user when the price table didn't recognize a model, so they know
+    which part of the estimate to distrust."""
+    unknown = summary.unknown_models
+    if not unknown:
+        return
+    _warn(
+        "No price on file for: "
+        + ", ".join(unknown)
+        + f"\nEstimated at the top current rate, so the real cost is likely lower. "
+        f"Update PRICING in anthrobar/utils.py (last updated "
+        f"{utils.PRICING_LAST_UPDATED})."
+    )
+
+
 def _render_summary(summary: core.UsageSummary, title: str) -> None:
     """Render a totals panel for a usage window."""
     body = Table.grid(padding=(0, 2))
@@ -68,6 +83,7 @@ def _render_summary(summary: core.UsageSummary, title: str) -> None:
         f"(updated {utils.PRICING_LAST_UPDATED}). Anthropic's Console is the "
         f"source of truth.[/dim]"
     )
+    _warn_unknown_models(summary)
 
 
 # ---------------------------------------------------------------------------
@@ -192,6 +208,7 @@ def history() -> None:
         f"[dim]Estimated from a local price table (updated "
         f"{utils.PRICING_LAST_UPDATED}). Anthropic's Console is authoritative.[/dim]"
     )
+    _warn_unknown_models(summary)
 
 
 @app.command()

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from anthrobar import utils
 from tests.conftest import FAKE_ADMIN_KEY, FAKE_STANDARD_KEY
 
@@ -47,17 +49,70 @@ def test_is_admin_key():
 # --- Cost estimation ---------------------------------------------------------
 
 def test_estimate_cost_opus_input_output():
-    # Opus: $15/1M input + $75/1M output. 1M each -> $90.
+    # Opus 4.5 and later: $5/1M input + $25/1M output. 1M each -> $30.
     cost = utils.estimate_cost(
         "claude-opus-4-8", input_tokens=1_000_000, output_tokens=1_000_000
     )
-    assert round(cost, 2) == 90.00
+    assert round(cost, 2) == 30.00
 
 
-def test_estimate_cost_unknown_model_uses_default_rate():
-    # Falls back to Sonnet-tier ($3/$15) rather than zero.
-    cost = utils.estimate_cost("some-future-model", input_tokens=1_000_000)
-    assert round(cost, 2) == 3.00
+# Current per-1M input/output rates, checked against
+# https://platform.claude.com/docs/en/about-claude/pricing.
+# This is the test that catches the table going stale — the failure mode that
+# matters most here is a model id silently falling through to the default rate.
+CURRENT_RATES = [
+    ("claude-fable-5", 10.00, 50.00),
+    ("claude-mythos-5", 10.00, 50.00),
+    ("claude-opus-5", 5.00, 25.00),
+    ("claude-opus-4-8", 5.00, 25.00),
+    ("claude-opus-4-7", 5.00, 25.00),
+    ("claude-opus-4-6", 5.00, 25.00),
+    ("claude-opus-4-5-20251101", 5.00, 25.00),
+    ("claude-opus-4-1-20250805", 15.00, 75.00),
+    ("claude-sonnet-5", 2.00, 10.00),
+    ("claude-sonnet-4-6", 3.00, 15.00),
+    ("claude-sonnet-4-5-20250929", 3.00, 15.00),
+    ("claude-haiku-4-5-20251001", 1.00, 5.00),
+]
+
+
+@pytest.mark.parametrize("model,inp,out", CURRENT_RATES)
+def test_current_models_are_priced_explicitly(model, inp, out):
+    assert utils.is_known_model(model), f"{model} fell through to the default rate"
+    rate = utils.rate_for_model(model)
+    assert rate["input"] == inp
+    assert rate["output"] == out
+
+
+@pytest.mark.parametrize("model,inp,out", CURRENT_RATES)
+def test_cache_rates_are_derived_multiples_of_input(model, inp, out):
+    # 5m cache write is 1.25x input, 1h is 2x, and a cache read is 0.1x.
+    rate = utils.rate_for_model(model)
+    assert rate["cache_write_5m"] == pytest.approx(inp * 1.25)
+    assert rate["cache_write_1h"] == pytest.approx(inp * 2)
+    assert rate["cache_read"] == pytest.approx(inp * 0.1)
+
+
+def test_opus_4_generations_are_not_confused_with_opus_4_0():
+    # Prefix matching regression: "claude-opus-4" is a substring of
+    # "claude-opus-4-8", and treating them alike bills Opus 4.8 at 3x.
+    assert utils.rate_for_model("claude-opus-4-8")["input"] == 5.00
+    assert utils.rate_for_model("claude-opus-4-20250514")["input"] == 15.00
+
+
+def test_estimate_cost_unknown_model_errs_high_not_low():
+    # An unreleased model must not be quietly priced cheap — under-reporting is
+    # the worse failure for a cost tracker.
+    cost = utils.estimate_cost("claude-something-6", input_tokens=1_000_000)
+    assert round(cost, 2) == 10.00
+    assert not utils.is_known_model("claude-something-6")
+
+
+def test_1h_cache_writes_cost_more_than_5m():
+    five_m = utils.estimate_cost("claude-opus-5", cache_write_tokens=1_000_000)
+    one_h = utils.estimate_cost("claude-opus-5", cache_write_1h_tokens=1_000_000)
+    assert round(five_m, 2) == 6.25
+    assert round(one_h, 2) == 10.00
 
 
 def test_estimate_cost_zero_tokens_is_zero():

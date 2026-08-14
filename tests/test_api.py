@@ -79,6 +79,55 @@ def test_normalize_aggregates_tokens_and_models():
     assert d.estimated_cost() > 0
 
 
+def test_normalize_keeps_5m_and_1h_cache_writes_separate():
+    # The two TTLs are priced differently (1.25x vs 2x input), so they must stay
+    # split in per_model even though the day total sums them.
+    buckets = [
+        {
+            "starting_at": "2026-08-14T00:00:00Z",
+            "results": [
+                {
+                    "model": "claude-opus-5",
+                    "cache_creation": {
+                        "ephemeral_5m_input_tokens": 1_000_000,
+                        "ephemeral_1h_input_tokens": 1_000_000,
+                    },
+                }
+            ],
+        }
+    ]
+    d = api._normalize(buckets)[0]
+    assert d.cache_write_tokens == 2_000_000
+    assert d.per_model["claude-opus-5"]["cache_write"] == 1_000_000
+    assert d.per_model["claude-opus-5"]["cache_write_1h"] == 1_000_000
+    # $6.25 for the 5m write + $10.00 for the 1h write.
+    assert round(d.estimated_cost(), 2) == 16.25
+
+
+def test_normalize_flags_models_missing_from_the_price_table():
+    buckets = [
+        {
+            "starting_at": "2026-08-14T00:00:00Z",
+            "results": [
+                {"model": "claude-opus-5", "output_tokens": 10},
+                {"model": "claude-unreleased-9", "output_tokens": 10},
+                # Zero-token entries shouldn't trigger a warning.
+                {"model": "claude-also-unreleased-9", "output_tokens": 0},
+            ],
+        }
+    ]
+    d = api._normalize(buckets)[0]
+    assert d.unknown_models() == {"claude-unreleased-9"}
+
+
+def test_normalize_empty_results_list_is_not_treated_as_usage():
+    # A bucket for a day with no traffic has results: [] — it must not fall back
+    # to reading the bucket itself as a usage item.
+    d = api._normalize([{"starting_at": "2026-08-14T00:00:00Z", "results": []}])[0]
+    assert d.total_tokens == 0
+    assert d.per_model == {}
+
+
 def test_normalize_handles_flat_input_field_name():
     # Some responses may use "input_tokens" instead of "uncached_input_tokens".
     buckets = [

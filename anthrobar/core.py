@@ -46,6 +46,16 @@ class UsageSummary:
     def estimated_cost(self) -> float:
         return sum(d.estimated_cost() for d in self.days)
 
+    @property
+    def unknown_models(self) -> list[str]:
+        """Models in this window that aren't in the local price table, so their
+        cost is a fallback guess. The CLI warns when this is non-empty — a silent
+        wrong number is worse than an admitted approximation."""
+        seen: set[str] = set()
+        for day in self.days:
+            seen |= day.unknown_models()
+        return sorted(seen)
+
 
 # ---------------------------------------------------------------------------
 # Setup / reset

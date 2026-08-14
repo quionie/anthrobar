@@ -56,9 +56,23 @@ and anthrobar will use it without touching disk.
 
 ## Costs are estimates
 
-Cost figures come from a price table in `anthrobar/utils.py`. They can drift from
-Anthropic's real pricing, so treat the Console as the source of truth and update
-the table when prices change.
+Cost figures come from a price table in `anthrobar/utils.py`, last checked against
+[Anthropic's pricing page](https://platform.claude.com/docs/en/about-claude/pricing)
+on the date shown under every total. Treat the Console as the source of truth and
+update the table when prices change; `tests/test_utils.py` pins the current rates,
+so a stale table shows up as a test failure rather than a quietly wrong number.
+
+If a model appears in your usage that isn't in the table — anything released since
+it was last updated — anthrobar prices it at the most expensive current tier and
+says so, rather than guessing low.
+
+Two things the estimate does **not** account for, so it can read high:
+
+- **Batch API usage**, which is 50% off. Usage isn't grouped by service tier.
+- **Volume or enterprise discounts** negotiated on your account.
+
+And one that makes it read low: **fast mode** (`speed: "fast"`) on Opus, billed at
+$10/$50 rather than $5/$25.
 
 ## Layout
 

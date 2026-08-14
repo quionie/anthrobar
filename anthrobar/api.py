@@ -68,9 +68,19 @@ class DayUsage:
                 input_tokens=toks.get("input", 0),
                 output_tokens=toks.get("output", 0),
                 cache_write_tokens=toks.get("cache_write", 0),
+                cache_write_1h_tokens=toks.get("cache_write_1h", 0),
                 cache_read_tokens=toks.get("cache_read", 0),
             )
         return total
+
+    def unknown_models(self) -> set[str]:
+        """Models seen this day that aren't in the local price table, i.e. whose
+        cost is a fallback guess. Only counts models that actually used tokens."""
+        return {
+            model
+            for model, toks in self.per_model.items()
+            if any(toks.values()) and not utils.is_known_model(model)
+        }
 
 
 def _headers(api_key: str) -> dict[str, str]:
@@ -174,18 +184,28 @@ _OUTPUT_FIELDS = ("output_tokens",)
 _CACHE_READ_FIELDS = ("cache_read_input_tokens",)
 
 
-def _sum_cache_write(item: dict) -> int:
-    """Cache-creation tokens can be reported flat or nested under
-    `cache_creation` (5m / 1h buckets). Handle both."""
-    total = int(item.get("cache_creation_input_tokens", 0) or 0)
+def _split_cache_write(item: dict) -> tuple[int, int]:
+    """Return (5m_tokens, 1h_tokens) of cache-creation input.
+
+    The two TTLs are priced differently — a 5-minute cache write costs 1.25x the
+    input rate, a 1-hour write costs 2x — so they must not be summed before
+    pricing. The report nests them under `cache_creation`; a flat
+    `cache_creation_input_tokens` is treated as 5m, which is the common case.
+    """
+    five_m = int(item.get("cache_creation_input_tokens", 0) or 0)
+    one_h = 0
     nested = item.get("cache_creation")
     if isinstance(nested, dict):
-        for v in nested.values():
+        for key, value in nested.items():
             try:
-                total += int(v or 0)
+                tokens = int(value or 0)
             except (TypeError, ValueError):
-                pass
-    return total
+                continue
+            if "1h" in key:
+                one_h += tokens
+            else:
+                five_m += tokens
+    return five_m, one_h
 
 
 def _first_int(item: dict, fields: tuple[str, ...]) -> int:
@@ -209,24 +229,32 @@ def _normalize(buckets: list[dict]) -> list[DayUsage]:
 
         du = by_day.setdefault(day_key, DayUsage(day=day_key))
 
-        for item in bucket.get("results", []) or [bucket]:
+        # A bucket with no usage has an empty `results` list; fall back to the
+        # bucket itself only when the key is absent entirely.
+        items = bucket.get("results")
+        if items is None:
+            items = [bucket]
+
+        for item in items:
             model = item.get("model") or "unknown"
             inp = _first_int(item, _INPUT_FIELDS)
             out = _first_int(item, _OUTPUT_FIELDS)
             c_read = _first_int(item, _CACHE_READ_FIELDS)
-            c_write = _sum_cache_write(item)
+            c_write_5m, c_write_1h = _split_cache_write(item)
 
             du.input_tokens += inp
             du.output_tokens += out
             du.cache_read_tokens += c_read
-            du.cache_write_tokens += c_write
+            du.cache_write_tokens += c_write_5m + c_write_1h
 
             m = du.per_model.setdefault(
-                model, {"input": 0, "output": 0, "cache_write": 0, "cache_read": 0}
+                model,
+                {"input": 0, "output": 0, "cache_write": 0, "cache_write_1h": 0, "cache_read": 0},
             )
             m["input"] += inp
             m["output"] += out
             m["cache_read"] += c_read
-            m["cache_write"] += c_write
+            m["cache_write"] += c_write_5m
+            m["cache_write_1h"] += c_write_1h
 
     return [by_day[k] for k in sorted(by_day)]
