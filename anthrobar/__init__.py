@@ -5,5 +5,5 @@ and is never transmitted anywhere except directly to Anthropic's official API.
 See the README for the full security model.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = ["__version__"]
